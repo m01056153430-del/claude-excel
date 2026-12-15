@@ -14,7 +14,7 @@
   #settings { padding:10px; background:#fff; border-bottom:1px solid #e5e2dc; display:none; }
   #settings.open { display:block; }
   #settings label { display:block; margin:6px 0 2px; font-weight:bold; font-size:12px; }
-  #settings input[type=password], #settings select { width:100%; padding:6px; border:1px solid #ccc; border-radius:4px; }
+  #settings input[type=password], #settings input[type=number], #settings select { width:100%; padding:6px; border:1px solid #ccc; border-radius:4px; }
   #settings .row { display:flex; align-items:center; gap:6px; margin-top:8px; }
   #settings .hint { color:#777; font-size:11px; margin-top:4px; line-height:1.4; }
   #log { flex:1; overflow-y:auto; padding:10px; }
@@ -24,6 +24,16 @@
   .tool { background:#f3f1ec; color:#555; font-size:11px; padding:5px 8px; }
   .err { background:#fdecea; color:#a12; }
   .msg code { background:#f1efe9; padding:0 3px; border-radius:3px; font-size:12px; }
+  #quick, #attach { display:flex; flex-wrap:wrap; gap:4px; margin-bottom:6px; }
+  #quick:empty, #attach:empty { display:none; }
+  .chip { display:inline-flex; align-items:center; gap:4px; max-width:100%; background:#f6ece6; border:1px solid #e8cfc2; color:#7a3e22; border-radius:12px; padding:2px 2px 2px 9px; font-size:11px; cursor:pointer; }
+  .chip:hover { background:#f0dccf; }
+  .chip span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:170px; }
+  .chip i { font-style:normal; color:#a7776a; padding:0 5px; }
+  .chip i:hover { color:#a12; }
+  .chip.att { background:#eef3fb; border-color:#cddbf2; color:#234; cursor:default; padding-left:4px; }
+  .chip.att img { width:24px; height:24px; object-fit:cover; border-radius:3px; }
+  body.drag::after { content:"여기에 놓으면 첨부됩니다"; position:fixed; inset:0; background:rgba(217,119,87,.15); border:3px dashed #d97757; display:flex; align-items:center; justify-content:center; font-size:16px; font-weight:bold; color:#a0482a; pointer-events:none; }
   .confirm { background:#fff8e1; border:1px solid #f0c36d; }
   .confirm button { margin:6px 6px 0 0; padding:5px 12px; border:0; border-radius:4px; cursor:pointer; }
   .ok { background:#d97757; color:#fff; } .no { background:#ddd; }
@@ -34,6 +44,10 @@
   #send { background:#d97757; color:#fff; border:0; border-radius:4px; padding:6px 14px; cursor:pointer; font-weight:bold; }
   #send:disabled { background:#ccc; cursor:default; }
   #send { display:none; }
+  #total { color:#888; font-size:11px; margin-top:3px; line-height:1.4; }
+  #meter { display:none; height:5px; background:#eee; border-radius:3px; margin-top:3px; overflow:hidden; }
+  #meterFill { height:100%; width:0; background:#d97757; }
+  #meterFill.warn { background:#c0392b; }
 </style>
 </head>
 <body>
@@ -53,6 +67,11 @@
     <option value="claude-haiku-5-5">Haiku 5.5 (저렴·빠름)</option>
     <option value="claude-opus-5-5">Opus 5.5 (고성능·비쌈)</option>
   </select>
+  <label for="credit">충전한 크레딧 (달러)</label>
+  <input id="credit" type="number" min="0" step="1" placeholder="예: 10">
+  <label for="fx">환율 (원/달러)</label>
+  <input id="fx" type="number" min="0" step="1" placeholder="1450">
+  <div class="hint">금액은 토큰 수로 계산한 추정치입니다. 실제 잔액은 console.anthropic.com의 Billing에서 확인하세요. <a href="#" id="resetSpent">누적 사용액 초기화</a></div>
   <div class="row"><input id="confirmWrites" type="checkbox"><span>시트를 고치기 전에 확인받기</span></div>
   <div class="row"><button id="btnSave" class="ok" style="padding:5px 12px;border:0;border-radius:4px">저장</button></div>
 </div>
@@ -60,8 +79,11 @@
 <div id="log"></div>
 
 <footer>
-  <textarea id="input" placeholder="예) 선택한 표에서 면별 합계를 새 시트에 정리해줘 (Enter로 보내기)"></textarea>
+  <div id="quick"></div>
+  <div id="attach"></div>
+  <textarea id="input" placeholder="예) 선택한 표에서 면별 합계를 새 시트에 정리해줘&#10;Enter로 보내기 · 스크린샷 붙여넣기(Ctrl+V) · 파일 끌어놓기"></textarea>
   <div id="bar"><span id="usage"></span><button id="send">보내기</button></div>
+  <div id="total"><div id="totalText"></div><div id="meter"><div id="meterFill"></div></div></div>
 </footer>
 
 <script>
@@ -71,7 +93,7 @@ const MAX_CELLS = 3000;      // 한 번에 읽는 최대 셀 수
 const MAX_TURNS = 20;        // 한 요청에서 도구를 부르는 최대 횟수
 let history = [];
 let busy = false;
-let usage = { input: 0, output: 0 };
+let usage = { input: 0, output: 0, cost: 0 };
 
 const $ = id => document.getElementById(id);
 const store = {
@@ -92,9 +114,143 @@ function addMsg(text, cls) {
   $("log").scrollTop = $("log").scrollHeight;
   return div;
 }
-function showUsage() {
-  $("usage").textContent = usage.input ? `사용 토큰: 입력 ${usage.input.toLocaleString()} / 출력 ${usage.output.toLocaleString()}` : "";
+/* ---------- 요금 계산 (100만 토큰당 달러, 2026년 12월 기준 공시 가격) ---------- */
+const PRICES = {
+  "claude-opus-5-5": { in: 4, out: 20 },
+  "claude-sonnet-5-5": { in: 2, out: 10 },
+  "claude-haiku-5-5": { in: 0.1, out: 0.5, longIn: 0.5, longOut: 2.5 }  // 입력 10만 토큰 초과 시 비싼 요율
+};
+function costOf(model, u) {
+  const p = PRICES[model] || PRICES["claude-sonnet-5-5"];
+  const inTok = u.input_tokens || 0, cr = u.cache_read_input_tokens || 0, cw = u.cache_creation_input_tokens || 0;
+  const long = p.longIn && (inTok + cr + cw) > 100000;
+  const pin = long ? p.longIn : p.in, pout = long ? p.longOut : p.out;
+  return (inTok * pin + cr * pin * 0.1 + cw * pin * 1.25 + (u.output_tokens || 0) * pout) / 1e6;
 }
+function num(k, d) { return Number(store.get(k, d)) || 0; }
+function fxRate() { return num("claude_fx", "1450") || 1450; }
+function won(usd) { return "₩" + Math.round(usd * fxRate()).toLocaleString(); }
+function usdStr(usd) { return "$" + (usd < 0.01 ? usd.toFixed(4) : usd.toFixed(2)); }
+function showUsage() {
+  $("usage").textContent = usage.input
+    ? `이번 대화: 입력 ${usage.input.toLocaleString()} / 출력 ${usage.output.toLocaleString()} 토큰 · 약 ${won(usage.cost)} (${usdStr(usage.cost)})` : "";
+  const spent = num("claude_spent", "0"), tok = num("claude_spent_tok", "0"), credit = num("claude_credit", "0");
+  let t = `누적 사용: ${tok.toLocaleString()} 토큰 · 약 ${won(spent)} (${usdStr(spent)})`;
+  if (credit > 0) {
+    const pct = Math.min(100, spent / credit * 100);
+    t += ` / 충전 ${usdStr(credit)} 중 ${pct.toFixed(1)}% 사용 · 남은 약 ${usdStr(Math.max(0, credit - spent))} (${won(Math.max(0, credit - spent))})`;
+    $("meter").style.display = "block"; $("meterFill").style.width = pct + "%"; $("meterFill").className = pct >= 80 ? "warn" : "";
+  } else { $("meter").style.display = "none"; }
+  $("totalText").textContent = t;
+}
+/* ---------- 첨부(스크린샷·파일) ---------- */
+let attachments = [];
+const TEXT_EXT = ["txt", "csv", "tsv", "json", "md", "xml", "html", "htm", "log"];
+const XLS_EXT = ["xlsx", "xlsm", "xls"];
+const MAX_TEXT = 150000;
+function readAsDataURL(blob) {
+  return new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = () => no(r.error); r.readAsDataURL(blob); });
+}
+async function imageBlock(file) {
+  const okType = ["image/png", "image/jpeg", "image/gif", "image/webp"].includes(file.type);
+  let bmp = null; try { bmp = await createImageBitmap(file); } catch (e) {}
+  const big = bmp && Math.max(bmp.width, bmp.height) > 1568;
+  if (okType && !big && file.size < 3.5e6) { const u = await readAsDataURL(file); return { mediaType: file.type, data: u.split(",")[1], url: u }; }
+  if (!bmp) throw new Error("이미지를 읽을 수 없습니다");
+  const s = Math.min(1, 1568 / Math.max(bmp.width, bmp.height));
+  const c = document.createElement("canvas"); c.width = Math.round(bmp.width * s); c.height = Math.round(bmp.height * s);
+  c.getContext("2d").drawImage(bmp, 0, 0, c.width, c.height);
+  const u = c.toDataURL("image/jpeg", 0.9);
+  return { mediaType: "image/jpeg", data: u.split(",")[1], url: u };
+}
+function loadXLSX() {
+  if (window.XLSX) return Promise.resolve();
+  return new Promise((ok, no) => {
+    const s = document.createElement("script");
+    s.src = "https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js";
+    s.onload = ok; s.onerror = () => no(new Error("엑셀 파일 읽기 도구를 불러오지 못했습니다"));
+    document.head.appendChild(s);
+  });
+}
+function cut(t) { return t.length > MAX_TEXT ? t.slice(0, MAX_TEXT) + "\n…(너무 길어 뒷부분 생략)" : t; }
+async function addFile(file) {
+  const name = file.name || "붙여넣은 이미지.png";
+  const ext = (name.split(".").pop() || "").toLowerCase();
+  const type = file.type || "";
+  try {
+    if (type.startsWith("image/")) {
+      attachments.push({ name, kind: "image", ...(await imageBlock(file)) });
+    } else if (type === "application/pdf" || ext === "pdf") {
+      if (file.size > 30e6) throw new Error("PDF가 30MB보다 큽니다");
+      const u = await readAsDataURL(file); attachments.push({ name, kind: "pdf", data: u.split(",")[1] });
+    } else if (XLS_EXT.includes(ext)) {
+      await loadXLSX();
+      const wb = XLSX.read(await file.arrayBuffer(), { type: "array" });
+      const t = wb.SheetNames.map(n => `### 시트: ${n}\n` + XLSX.utils.sheet_to_csv(wb.Sheets[n])).join("\n\n");
+      attachments.push({ name, kind: "text", text: cut(t) });
+    } else if (TEXT_EXT.includes(ext) || type.startsWith("text/")) {
+      attachments.push({ name, kind: "text", text: cut(await file.text()) });
+    } else {
+      throw new Error("이 형식은 아직 못 읽습니다 (이미지·PDF·엑셀·CSV·텍스트만 가능)");
+    }
+  } catch (e) { addMsg(`${name}: ${e.message || e}`, "err"); }
+  renderAttach();
+}
+function renderAttach() {
+  const box = $("attach"); box.innerHTML = "";
+  attachments.forEach((a, i) => {
+    const el = document.createElement("span"); el.className = "chip att";
+    if (a.kind === "image") { const im = document.createElement("img"); im.src = a.url; el.appendChild(im); }
+    const nm = document.createElement("span"); nm.textContent = a.name; el.appendChild(nm);
+    const x = document.createElement("i"); x.textContent = "×"; x.title = "첨부 빼기";
+    x.onclick = () => { attachments.splice(i, 1); renderAttach(); };
+    el.appendChild(x); box.appendChild(el);
+  });
+}
+function toBlock(a) {
+  if (a.kind === "image") return { type: "image", source: { type: "base64", media_type: a.mediaType, data: a.data } };
+  if (a.kind === "pdf") return { type: "document", source: { type: "base64", media_type: "application/pdf", data: a.data } };
+  return { type: "text", text: `[첨부 파일: ${a.name}]\n${a.text}` };
+}
+// 비용을 줄이려고, 바로 앞 요청보다 오래된 이미지·PDF는 기록에서 자리표시로 바꾼다
+function compactHistory() {
+  const prompts = [];
+  history.forEach((m, i) => { if (m.role === "user" && !(Array.isArray(m.content) && m.content.some(b => b.type === "tool_result"))) prompts.push(i); });
+  const keep = prompts[prompts.length - 1];
+  history.forEach((m, i) => {
+    if (i === keep || m.role !== "user" || !Array.isArray(m.content)) return;
+    m.content = m.content.map(b => (b.type === "image" || b.type === "document")
+      ? { type: "text", text: "[이전에 첨부했던 이미지/PDF. 다시 봐야 하면 사용자에게 다시 붙여 달라고 할 것]" } : b);
+  });
+}
+
+/* ---------- 자주 쓰는 요청 → 빠른 실행 단추 ---------- */
+function loadFreq() { try { return JSON.parse(store.get("claude_freq", "{}")) || {}; } catch (e) { return {}; } }
+function saveFreq(f) { store.set("claude_freq", JSON.stringify(f)); }
+function recordFreq(t) {
+  const k = t.replace(/\s+/g, " ").trim();
+  if (k.length < 4 || k.length > 300) return;
+  const f = loadFreq(); const v = f[k] || { n: 0, last: 0 };
+  v.n++; v.last = Date.now(); f[k] = v;
+  const keys = Object.keys(f);
+  if (keys.length > 60) keys.sort((a, b) => (f[a].n - f[b].n) || (f[a].last - f[b].last)).slice(0, keys.length - 60).forEach(x => delete f[x]);
+  saveFreq(f); renderQuick();
+}
+function renderQuick() {
+  const f = loadFreq(), box = $("quick"); box.innerHTML = "";
+  Object.entries(f).filter(([, v]) => v.n >= 2 && !v.hidden)
+    .sort((a, b) => (b[1].n - a[1].n) || (b[1].last - a[1].last)).slice(0, 6)
+    .forEach(([k, v]) => {
+      const el = document.createElement("span"); el.className = "chip";
+      el.title = `${k}\n(${v.n}번 사용 · 누르면 바로 실행)`;
+      const nm = document.createElement("span"); nm.textContent = "▶ " + k; el.appendChild(nm);
+      el.onclick = () => send(k);
+      const x = document.createElement("i"); x.textContent = "×"; x.title = "단추에서 빼기";
+      x.onclick = ev => { ev.stopPropagation(); const g = loadFreq(); if (g[k]) { g[k].hidden = true; saveFreq(g); } renderQuick(); };
+      el.appendChild(x); box.appendChild(el);
+    });
+}
+
 function askConfirm(desc) {
   return new Promise(resolve => {
     const div = addMsg("변경 확인\n" + desc + "\n", "confirm");
@@ -344,7 +500,8 @@ const SYSTEM = `너는 엑셀 작업창 안에서 일하는 도우미다. 사용
 - 주민등록번호·계좌번호 같은 개인정보는 답변에 그대로 옮겨 적지 않는다.
 - 셀 병합, 열 너비, 행 높이, 줄 바꿈, 글꼴, 인쇄 설정(A4·가로세로·한 페이지 맞추기·여백), 행/열 삽입·삭제, 복사는 도구로 직접 한다. 사용자에게 손으로 하라고 넘기지 않는다.
 - 도구가 오류를 돌려주면 다른 방법을 시도하고, 정말 안 되는 것만 이유와 함께 알려준다.
-- 답변은 짧게 쓰고, 표나 긴 목록보다 한두 줄 요약을 우선한다.`;
+- 답변은 짧게 쓰고, 표나 긴 목록보다 한두 줄 요약을 우선한다.
+- 사용자는 스크린샷·PDF·엑셀·CSV 파일을 첨부할 수 있다. 첨부한 표를 시트에 옮겨 달라고 하면 write_range로 직접 입력하고, 숫자는 숫자로 넣는다.`;
 
 async function callClaude() {
   const key = store.get("claude_key", "");
@@ -362,18 +519,31 @@ async function callClaude() {
     if (res.status === 429) throw new Error("요청이 너무 많거나 한도를 넘었습니다. 잠시 뒤 다시 해 주세요.\n" + m);
     throw new Error(`API 오류 (${res.status}): ${m}`);
   }
-  if (body.usage) { usage.input += body.usage.input_tokens || 0; usage.output += body.usage.output_tokens || 0; showUsage(); }
+  if (body.usage) {
+    const c = costOf(store.get("claude_model", "claude-sonnet-5-5"), body.usage);
+    usage.input += body.usage.input_tokens || 0; usage.output += body.usage.output_tokens || 0; usage.cost += c;
+    store.set("claude_spent", String(num("claude_spent", "0") + c));
+    store.set("claude_spent_tok", String(num("claude_spent_tok", "0") + (body.usage.input_tokens || 0) + (body.usage.output_tokens || 0)));
+    showUsage();
+  }
   return body;
 }
 
-async function send() {
-  const text = $("input").value.trim();
-  if (!text || busy) return;
+async function send(preset) {
+  const fromQuick = typeof preset === "string";
+  const text = fromQuick ? preset : $("input").value.trim();
+  const atts = fromQuick ? [] : attachments.slice();
+  if ((!text && !atts.length) || busy) return;
   if (!store.get("claude_key", "")) { $("settings").classList.add("open"); addMsg("먼저 설정에서 API 키를 넣어 주세요.", "err"); return; }
-  busy = true; $("send").disabled = true; $("input").value = "";
-  addMsg(text, "user");
+  busy = true; $("send").disabled = true;
+  if (!fromQuick) { $("input").value = ""; attachments = []; renderAttach(); }
+  addMsg((text || "(첨부만 보냄)") + (atts.length ? "\n[첨부] " + atts.map(a => a.name).join(", ") : ""), "user");
+  if (text) recordFreq(text);
+  compactHistory();
   const startLen = history.length;
-  history.push({ role: "user", content: text });
+  history.push({ role: "user", content: atts.length
+    ? [...atts.map(toBlock), { type: "text", text: text || "첨부한 내용을 확인해 줘." }]
+    : text });
   const waiting = addMsg("생각 중…", "tool");
   try {
     for (let turn = 0; turn < MAX_TURNS; turn++) {
@@ -398,6 +568,7 @@ async function send() {
     addMsg(e.message || String(e), "err");
     // 실패한 요청은 기록에서 빼서 다음 요청이 꼬이지 않게 한다
     history = history.slice(0, startLen);
+    if (atts.length) { attachments = atts.concat(attachments); renderAttach(); }
   } finally {
     waiting.remove(); busy = false; $("send").disabled = false; $("input").focus();
   }
@@ -408,20 +579,41 @@ Office.onReady(info => {
   if (info.host !== Office.HostType.Excel) { addMsg("이 화면은 엑셀 안에서만 동작합니다.", "err"); return; }
   $("apiKey").value = store.get("claude_key", "");
   $("model").value = store.get("claude_model", "claude-sonnet-5-5");
+  $("credit").value = num("claude_credit", "0") || "";
+  $("fx").value = store.get("claude_fx", "1450");
+  $("resetSpent").onclick = e => { e.preventDefault(); store.set("claude_spent", "0"); store.set("claude_spent_tok", "0"); showUsage(); };
+  showUsage();
   $("confirmWrites").checked = store.get("claude_confirm2", "0") === "1";
   if (!$("apiKey").value) $("settings").classList.add("open");
   $("btnSet").onclick = () => $("settings").classList.toggle("open");
   $("btnSave").onclick = () => {
     store.set("claude_key", $("apiKey").value.trim());
     store.set("claude_model", $("model").value);
+    store.set("claude_credit", String(Number($("credit").value) || 0));
+    store.set("claude_fx", String(Number($("fx").value) || 1450));
+    showUsage();
     store.set("claude_confirm2", $("confirmWrites").checked ? "1" : "0");
     $("settings").classList.remove("open"); addMsg("설정을 저장했습니다.", "tool");
   };
   $("confirmWrites").onchange = () => store.set("claude_confirm2", $("confirmWrites").checked ? "1" : "0");
-  $("btnNew").onclick = () => { history = []; $("log").innerHTML = ""; addMsg("새 대화를 시작합니다.", "tool"); };
+  $("btnNew").onclick = () => { history = []; usage = { input: 0, output: 0, cost: 0 }; showUsage(); $("log").innerHTML = ""; addMsg("새 대화를 시작합니다.", "tool"); };
   $("send").onclick = send;
   $("input").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); send(); } });
-  addMsg("무엇을 도와드릴까요? 표를 선택하고 질문하면 그 영역을 먼저 봅니다.\n(Enter로 보내기, 줄바꿈은 Shift+Enter)\n※ 추가 기능이 바꾼 내용은 Ctrl+Z로 되돌려지지 않을 수 있으니, 중요한 파일은 복사본에서 쓰세요.", "bot");
+  $("input").addEventListener("paste", e => {
+    const items = [...((e.clipboardData && e.clipboardData.items) || [])];
+    const hasText = items.some(it => it.kind === "string" && it.type === "text/plain");
+    const files = items.filter(it => it.kind === "file").map(it => it.getAsFile()).filter(Boolean);
+    if (files.length && !hasText) { e.preventDefault(); files.forEach(addFile); }
+  });
+  let dragDepth = 0;
+  document.addEventListener("dragenter", e => { e.preventDefault(); dragDepth++; document.body.classList.add("drag"); });
+  document.addEventListener("dragleave", () => { dragDepth = Math.max(0, dragDepth - 1); if (!dragDepth) document.body.classList.remove("drag"); });
+  document.addEventListener("dragover", e => e.preventDefault());
+  document.addEventListener("drop", e => {
+    e.preventDefault(); dragDepth = 0; document.body.classList.remove("drag");
+    [...((e.dataTransfer && e.dataTransfer.files) || [])].forEach(addFile);
+  });
+  renderQuick();
 });
 </script>
 </body>
