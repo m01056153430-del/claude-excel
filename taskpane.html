@@ -33,6 +33,20 @@
   .chip i:hover { color:#a12; }
   .chip.att { background:#eef3fb; border-color:#cddbf2; color:#234; cursor:default; padding-left:4px; }
   .chip.att img { width:24px; height:24px; object-fit:cover; border-radius:3px; }
+  .pop { position:fixed; left:12px; top:48px; width:calc(100% - 24px); max-width:340px; max-height:65vh; display:flex; flex-direction:column; background:#fff; border:1px solid #e8b9a4; border-radius:8px; box-shadow:0 8px 24px rgba(0,0,0,.2); z-index:50; }
+  .pop[hidden] { display:none; }
+  .popHead { display:flex; align-items:center; justify-content:space-between; background:#a84f2e; color:#fff; padding:6px 6px 6px 10px; border-radius:8px 8px 0 0; cursor:move; user-select:none; touch-action:none; font-size:12px; }
+  .popHead button { background:transparent; border:0; color:#fff; font-size:16px; cursor:pointer; padding:0 6px; }
+  .popBody { overflow-y:auto; padding:4px; }
+  .tItem { display:flex; align-items:center; gap:6px; padding:7px 8px; border-radius:6px; cursor:pointer; font-size:12px; }
+  .tItem:hover { background:#f6ece6; }
+  .tItem .nm { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .tItem .cnt { font-size:10px; color:#999; white-space:nowrap; }
+  .tItem i { font-style:normal; color:#a7776a; padding:0 4px; }
+  .tItem i:hover { color:#a12; }
+  .tEmpty { color:#888; font-size:12px; padding:10px; line-height:1.6; }
+  .popFoot { border-top:1px solid #eee; padding:6px; }
+  .popFoot button { width:100%; background:#faf3ef; border:1px dashed #e0b8a6; color:#8a3d1f; border-radius:5px; padding:5px; cursor:pointer; font-size:12px; }
   body.drag::after { content:"여기에 놓으면 첨부됩니다"; position:fixed; inset:0; background:rgba(217,119,87,.15); border:3px dashed #d97757; display:flex; align-items:center; justify-content:center; font-size:16px; font-weight:bold; color:#a0482a; pointer-events:none; }
   .confirm { background:#fff8e1; border:1px solid #f0c36d; }
   .confirm button { margin:6px 6px 0 0; padding:5px 12px; border:0; border-radius:4px; cursor:pointer; }
@@ -53,6 +67,7 @@
 <body>
 <header>
   <b>Claude 엑셀 도우미</b>
+  <button id="btnTool" title="자주 쓰는 요청 목록">도구</button>
   <button id="btnNew" title="대화 내용 지우기">새 대화</button>
   <button id="btnSet">설정</button>
 </header>
@@ -76,10 +91,15 @@
   <div class="row"><button id="btnSave" class="ok" style="padding:5px 12px;border:0;border-radius:4px">저장</button></div>
 </div>
 
+<div id="toolPop" class="pop" hidden>
+  <div class="popHead" id="toolHead"><span>⠿ 도구 · 자주 쓰는 요청</span><button id="toolClose" title="닫기">×</button></div>
+  <div id="toolList" class="popBody"></div>
+  <div class="popFoot"><button id="toolAdd">＋ 입력칸에 쓴 내용을 도구로 추가</button></div>
+</div>
+
 <div id="log"></div>
 
 <footer>
-  <div id="quick"></div>
   <div id="attach"></div>
   <textarea id="input" placeholder="예) 선택한 표에서 면별 합계를 새 시트에 정리해줘&#10;Enter로 보내기 · 스크린샷 붙여넣기(Ctrl+V) · 파일 끌어놓기"></textarea>
   <div id="bar"><span id="usage"></span><button id="send">보내기</button></div>
@@ -237,18 +257,53 @@ function recordFreq(t) {
   saveFreq(f); renderQuick();
 }
 function renderQuick() {
-  const f = loadFreq(), box = $("quick"); box.innerHTML = "";
-  Object.entries(f).filter(([, v]) => v.n >= 2 && !v.hidden)
-    .sort((a, b) => (b[1].n - a[1].n) || (b[1].last - a[1].last)).slice(0, 6)
-    .forEach(([k, v]) => {
-      const el = document.createElement("span"); el.className = "chip";
-      el.title = `${k}\n(${v.n}번 사용 · 누르면 바로 실행)`;
-      const nm = document.createElement("span"); nm.textContent = "▶ " + k; el.appendChild(nm);
-      el.onclick = () => send(k);
-      const x = document.createElement("i"); x.textContent = "×"; x.title = "단추에서 빼기";
-      x.onclick = ev => { ev.stopPropagation(); const g = loadFreq(); if (g[k]) { g[k].hidden = true; saveFreq(g); } renderQuick(); };
-      el.appendChild(x); box.appendChild(el);
-    });
+  const f = loadFreq(), box = $("toolList"); box.innerHTML = "";
+  const list = Object.entries(f).filter(([, v]) => v.n >= 2 && !v.hidden)
+    .sort((a, b) => (b[1].n - a[1].n) || (b[1].last - a[1].last)).slice(0, 30);
+  $("btnTool").textContent = list.length ? `도구 ${list.length}` : "도구";
+  if (!list.length) {
+    const e = document.createElement("div"); e.className = "tEmpty";
+    e.textContent = "아직 등록된 도구가 없습니다.\n같은 요청을 두 번 보내면 여기에 자동으로 등록됩니다. 아래 ＋ 단추로 직접 등록할 수도 있습니다.";
+    e.style.whiteSpace = "pre-line"; box.appendChild(e); return;
+  }
+  list.forEach(([k, v]) => {
+    const el = document.createElement("div"); el.className = "tItem"; el.title = `${k}\n(누르면 바로 실행)`;
+    const nm = document.createElement("span"); nm.className = "nm"; nm.textContent = "▶ " + k; el.appendChild(nm);
+    const c = document.createElement("span"); c.className = "cnt"; c.textContent = v.manual && v.n <= 2 ? "직접 등록" : `${v.n}회`; el.appendChild(c);
+    el.onclick = () => { closeTools(); send(k); };
+    const x = document.createElement("i"); x.textContent = "×"; x.title = "목록에서 빼기";
+    x.onclick = ev => { ev.stopPropagation(); const g = loadFreq(); if (g[k]) { g[k].hidden = true; saveFreq(g); } renderQuick(); };
+    el.appendChild(x); box.appendChild(el);
+  });
+}
+function addToolFromInput() {
+  const k = $("input").value.replace(/\s+/g, " ").trim();
+  if (k.length < 2) { $("input").focus(); $("input").placeholder = "먼저 입력칸에 도구로 만들 요청을 쓰고 ＋를 누르세요"; return; }
+  const f = loadFreq(); const v = f[k] || { n: 0, last: 0 };
+  v.n = Math.max(v.n, 2); v.last = Date.now(); v.hidden = false; v.manual = true; f[k] = v;
+  saveFreq(f); renderQuick(); $("input").value = "";
+}
+function openTools() { renderQuick(); $("toolPop").hidden = false; placeTools(); }
+function closeTools() { $("toolPop").hidden = true; }
+function placeTools(x, y) {
+  const p = $("toolPop");
+  if (x === undefined) { try { const s = JSON.parse(store.get("claude_toolpos", "null")); if (s) { x = s.x; y = s.y; } } catch (e) {} }
+  if (x === undefined) return;
+  const maxX = Math.max(0, window.innerWidth - p.offsetWidth), maxY = Math.max(0, window.innerHeight - 40);
+  p.style.left = Math.min(Math.max(0, x), maxX) + "px"; p.style.top = Math.min(Math.max(0, y), maxY) + "px";
+}
+function makeDraggable() {
+  const head = $("toolHead"), p = $("toolPop"); let sx = 0, sy = 0, ox = 0, oy = 0, on = false;
+  head.addEventListener("pointerdown", e => {
+    if (e.target.tagName === "BUTTON") return;
+    on = true; sx = e.clientX; sy = e.clientY; const r = p.getBoundingClientRect(); ox = r.left; oy = r.top;
+    head.setPointerCapture(e.pointerId);
+  });
+  head.addEventListener("pointermove", e => { if (on) placeTools(ox + e.clientX - sx, oy + e.clientY - sy); });
+  head.addEventListener("pointerup", e => {
+    if (!on) return; on = false; head.releasePointerCapture(e.pointerId);
+    store.set("claude_toolpos", JSON.stringify({ x: parseInt(p.style.left) || 0, y: parseInt(p.style.top) || 0 }));
+  });
 }
 
 function askConfirm(desc) {
@@ -613,6 +668,11 @@ Office.onReady(info => {
     e.preventDefault(); dragDepth = 0; document.body.classList.remove("drag");
     [...((e.dataTransfer && e.dataTransfer.files) || [])].forEach(addFile);
   });
+  $("btnTool").onclick = () => { if ($("toolPop").hidden) openTools(); else closeTools(); };
+  $("toolClose").onclick = closeTools;
+  $("toolAdd").onclick = addToolFromInput;
+  document.addEventListener("keydown", e => { if (e.key === "Escape") closeTools(); });
+  makeDraggable();
   renderQuick();
 });
 </script>
