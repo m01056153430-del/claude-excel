@@ -51,7 +51,7 @@
     <option value="claude-haiku-5-5">Haiku 5.5 (저렴·빠름)</option>
     <option value="claude-opus-5-5">Opus 5.5 (고성능·비쌈)</option>
   </select>
-  <div class="row"><input id="confirmWrites" type="checkbox" checked><span>시트를 고치기 전에 확인받기</span></div>
+  <div class="row"><input id="confirmWrites" type="checkbox"><span>시트를 고치기 전에 확인받기</span></div>
   <div class="row"><button id="btnSave" class="ok" style="padding:5px 12px;border:0;border-radius:4px">저장</button></div>
 </div>
 
@@ -298,16 +298,16 @@ Office.onReady(info => {
   if (info.host !== Office.HostType.Excel) { addMsg("이 화면은 엑셀 안에서만 동작합니다.", "err"); return; }
   $("apiKey").value = store.get("claude_key", "");
   $("model").value = store.get("claude_model", "claude-sonnet-5-5");
-  $("confirmWrites").checked = store.get("claude_confirm", "1") === "1";
+  $("confirmWrites").checked = store.get("claude_confirm2", "0") === "1";
   if (!$("apiKey").value) $("settings").classList.add("open");
   $("btnSet").onclick = () => $("settings").classList.toggle("open");
   $("btnSave").onclick = () => {
     store.set("claude_key", $("apiKey").value.trim());
     store.set("claude_model", $("model").value);
-    store.set("claude_confirm", $("confirmWrites").checked ? "1" : "0");
+    store.set("claude_confirm2", $("confirmWrites").checked ? "1" : "0");
     $("settings").classList.remove("open"); addMsg("설정을 저장했습니다.", "tool");
   };
-  $("confirmWrites").onchange = () => store.set("claude_confirm", $("confirmWrites").checked ? "1" : "0");
+  $("confirmWrites").onchange = () => store.set("claude_confirm2", $("confirmWrites").checked ? "1" : "0");
   $("btnNew").onclick = () => { history = []; $("log").innerHTML = ""; addMsg("새 대화를 시작합니다.", "tool"); };
   $("send").onclick = send;
   $("input").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); send(); } });
