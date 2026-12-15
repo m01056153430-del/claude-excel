@@ -32,6 +32,7 @@
   #usage { flex:1; color:#888; font-size:11px; }
   #send { background:#d97757; color:#fff; border:0; border-radius:4px; padding:6px 14px; cursor:pointer; font-weight:bold; }
   #send:disabled { background:#ccc; cursor:default; }
+  #send { display:none; }
 </style>
 </head>
 <body>
@@ -58,7 +59,7 @@
 <div id="log"></div>
 
 <footer>
-  <textarea id="input" placeholder="예) 선택한 표에서 면별 합계를 새 시트에 정리해줘"></textarea>
+  <textarea id="input" placeholder="예) 선택한 표에서 면별 합계를 새 시트에 정리해줘 (Enter로 보내기)"></textarea>
   <div id="bar"><span id="usage"></span><button id="send">보내기</button></div>
 </footer>
 
