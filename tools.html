@@ -8,32 +8,60 @@
 <style>
   * { box-sizing: border-box; }
   body { margin:0; font-family:"Malgun Gothic","맑은 고딕",system-ui,sans-serif; font-size:13px; color:#222; background:#faf9f7; display:flex; flex-direction:column; height:100vh; }
-  header { background:#a84f2e; color:#fff; padding:8px 12px; font-size:13px; font-weight:bold; }
+  header { display:flex; align-items:center; gap:6px; background:#a84f2e; color:#fff; padding:6px 8px 6px 12px; font-size:13px; font-weight:bold; }
+  header .t { flex:1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   header small { font-weight:normal; opacity:.85; margin-left:6px; }
+  .ctl button { background:rgba(255,255,255,.18); color:#fff; border:0; border-radius:4px; padding:3px 8px; font-size:12px; cursor:pointer; font-family:inherit; }
+  .ctl button:hover { background:rgba(255,255,255,.32); }
+  .ctl button.on { background:#fff; color:#a84f2e; }
+  #sizes { display:none; position:absolute; right:44px; top:34px; background:#fff; border:1px solid #ddd; border-radius:6px; box-shadow:0 4px 14px rgba(0,0,0,.18); z-index:5; overflow:hidden; }
+  #sizes.open { display:block; }
+  #sizes div { padding:7px 16px; cursor:pointer; color:#333; font-weight:normal; }
+  #sizes div:hover { background:#f6ece6; }
+  #sizes div.cur { color:#a84f2e; font-weight:bold; }
   #list { flex:1; overflow-y:auto; padding:6px; }
-  .it { display:flex; align-items:center; gap:6px; padding:8px 8px; border-radius:6px; cursor:pointer; background:#fff; border:1px solid #eee3dc; margin-bottom:5px; }
+  .it { display:flex; align-items:center; gap:6px; padding:8px; border-radius:6px; cursor:pointer; background:#fff; border:1px solid #eee3dc; margin-bottom:5px; }
   .it:hover { background:#f6ece6; border-color:#e8cfc2; }
   .it .nm { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .it .cnt { font-size:10px; color:#999; white-space:nowrap; }
   .it i { font-style:normal; color:#a7776a; padding:0 5px; font-size:14px; }
   .it i:hover { color:#a12; }
-  .empty { color:#888; padding:14px 8px; line-height:1.7; }
+  .empty { color:#888; padding:14px 8px; line-height:1.7; white-space:pre-line; }
   .add { display:flex; gap:4px; padding:6px; border-top:1px solid #eee; background:#fff; }
-  .add input { flex:1; border:1px solid #ccc; border-radius:4px; padding:6px; font-family:inherit; font-size:12px; }
+  .add input { flex:1; min-width:0; border:1px solid #ccc; border-radius:4px; padding:6px; font-family:inherit; font-size:12px; }
   .add button { background:#d97757; color:#fff; border:0; border-radius:4px; padding:0 12px; font-size:15px; cursor:pointer; }
   #toast { position:fixed; left:8px; right:8px; bottom:52px; background:#333; color:#fff; border-radius:6px; padding:7px 10px; font-size:12px; opacity:0; transition:opacity .2s; pointer-events:none; }
   #toast.on { opacity:.92; }
+  /* 최소화 상태: 작은 막대만 */
+  #miniBar { display:none; flex:1; align-items:center; justify-content:center; padding:6px; }
+  #miniBar button { width:100%; height:100%; min-height:34px; background:#a84f2e; color:#fff; border:0; border-radius:6px; font-size:13px; font-weight:bold; cursor:pointer; font-family:inherit; }
+  #miniBar button:hover { background:#8f4024; }
+  body.mini header, body.mini #list, body.mini .add, body.mini #toast { display:none; }
+  body.mini #miniBar { display:flex; }
 </style>
 </head>
 <body>
-<header>자주 쓰는 요청<small>누르면 바로 실행</small></header>
+<header>
+  <span class="t">자주 쓰는 요청<small>누르면 바로 실행</small></span>
+  <span class="ctl"><button id="bSize" title="창 크기 바꾸기">크기</button> <button id="bMin" title="최소화 (작은 막대로 접기)">─</button></span>
+</header>
+<div id="sizes">
+  <div data-s="s">작게</div>
+  <div data-s="m">보통</div>
+  <div data-s="l">크게</div>
+  <div data-s="xl">아주 크게</div>
+</div>
 <div id="list"></div>
 <div class="add"><input id="newTool" placeholder="새 도구: 자주 시킬 요청을 쓰고 Enter"><button id="addBtn" title="도구로 추가">＋</button></div>
+<div id="miniBar"><button id="bRestore" title="도구 창 펼치기">▲ 도구 펼치기</button></div>
 <div id="toast"></div>
 <script>
 "use strict";
 let items = [];
 const $ = id => document.getElementById(id);
+const params = new URLSearchParams(location.search);
+const SIZE = params.get("size") || "m";
+if (SIZE === "mini") document.body.classList.add("mini");
 
 function fromStorage() {
   try {
@@ -55,11 +83,12 @@ let tt = null;
 function toast(t) { const el = $("toast"); el.textContent = t; el.classList.add("on"); clearTimeout(tt); tt = setTimeout(() => el.classList.remove("on"), 2500); }
 
 function render() {
+  $("bRestore").textContent = items.length ? `▲ 도구 펼치기 (${items.length})` : "▲ 도구 펼치기";
   const box = $("list"); box.innerHTML = "";
   if (!items.length) {
     const e = document.createElement("div"); e.className = "empty";
     e.textContent = "아직 등록된 도구가 없습니다.\n같은 요청을 도우미에 두 번 보내면 자동으로 등록됩니다. 아래 칸에 써서 직접 등록할 수도 있습니다.";
-    e.style.whiteSpace = "pre-line"; box.appendChild(e); return;
+    box.appendChild(e); return;
   }
   items.forEach(t => {
     const el = document.createElement("div"); el.className = "it"; el.title = t.k;
@@ -83,6 +112,18 @@ function addNew() {
 $("addBtn").onclick = addNew;
 $("newTool").addEventListener("keydown", e => { if (e.key === "Enter" && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); addNew(); } });
 
+// 크기 바꾸기 · 최소화 · 펼치기 (창을 그 크기로 다시 엽니다)
+const NAMES = { s: "작게", m: "보통", l: "크게", xl: "아주 크게" };
+$("bSize").textContent = "크기: " + (NAMES[SIZE] || "보통");
+[...document.querySelectorAll("#sizes div")].forEach(d => {
+  if (d.dataset.s === SIZE) d.classList.add("cur");
+  d.onclick = () => { $("sizes").classList.remove("open"); if (d.dataset.s !== SIZE) tell({ type: "resize", size: d.dataset.s }); };
+});
+$("bSize").onclick = e => { e.stopPropagation(); $("sizes").classList.toggle("open"); };
+document.addEventListener("click", () => $("sizes").classList.remove("open"));
+$("bMin").onclick = () => tell({ type: "minimize" });
+$("bRestore").onclick = () => tell({ type: "restore" });
+
 Office.onReady(() => {
   load();
   if (Office.context.ui && Office.context.ui.addHandlerAsync && Office.EventType.DialogParentMessageReceived) {
@@ -92,6 +133,7 @@ Office.onReady(() => {
       if (m.type === "status") toast(m.text);
     });
   }
+  tell({ type: "ready" });
 });
 window.addEventListener("storage", load);
 window.addEventListener("focus", () => { const s = fromStorage(); if (s) { items = s; render(); } });
