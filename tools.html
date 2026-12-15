@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Claude 도구</title>
+<script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
+<style>
+  * { box-sizing: border-box; }
+  body { margin:0; font-family:"Malgun Gothic","맑은 고딕",system-ui,sans-serif; font-size:13px; color:#222; background:#faf9f7; display:flex; flex-direction:column; height:100vh; }
+  header { background:#a84f2e; color:#fff; padding:8px 12px; font-size:13px; font-weight:bold; }
+  header small { font-weight:normal; opacity:.85; margin-left:6px; }
+  #list { flex:1; overflow-y:auto; padding:6px; }
+  .it { display:flex; align-items:center; gap:6px; padding:8px 8px; border-radius:6px; cursor:pointer; background:#fff; border:1px solid #eee3dc; margin-bottom:5px; }
+  .it:hover { background:#f6ece6; border-color:#e8cfc2; }
+  .it .nm { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .it .cnt { font-size:10px; color:#999; white-space:nowrap; }
+  .it i { font-style:normal; color:#a7776a; padding:0 5px; font-size:14px; }
+  .it i:hover { color:#a12; }
+  .empty { color:#888; padding:14px 8px; line-height:1.7; }
+  .add { display:flex; gap:4px; padding:6px; border-top:1px solid #eee; background:#fff; }
+  .add input { flex:1; border:1px solid #ccc; border-radius:4px; padding:6px; font-family:inherit; font-size:12px; }
+  .add button { background:#d97757; color:#fff; border:0; border-radius:4px; padding:0 12px; font-size:15px; cursor:pointer; }
+  #toast { position:fixed; left:8px; right:8px; bottom:52px; background:#333; color:#fff; border-radius:6px; padding:7px 10px; font-size:12px; opacity:0; transition:opacity .2s; pointer-events:none; }
+  #toast.on { opacity:.92; }
+</style>
+</head>
+<body>
+<header>자주 쓰는 요청<small>누르면 바로 실행</small></header>
+<div id="list"></div>
+<div class="add"><input id="newTool" placeholder="새 도구: 자주 시킬 요청을 쓰고 Enter"><button id="addBtn" title="도구로 추가">＋</button></div>
+<div id="toast"></div>
+<script>
+"use strict";
+let items = [];
+const $ = id => document.getElementById(id);
+
+function fromStorage() {
+  try {
+    const f = JSON.parse(localStorage.getItem("claude_freq") || "null");
+    if (!f) return null;
+    return Object.entries(f).filter(([, v]) => v.n >= 2 && !v.hidden)
+      .sort((a, b) => (b[1].n - a[1].n) || (b[1].last - a[1].last)).slice(0, 30)
+      .map(([k, v]) => ({ k, n: v.n, m: !!v.manual }));
+  } catch (e) { return null; }
+}
+function fromHash() { try { return JSON.parse(decodeURIComponent(location.hash.slice(1))) || []; } catch (e) { return []; } }
+function load() { const s = fromStorage(); items = s || fromHash(); render(); }
+
+function tell(o) {
+  try { Office.context.ui.messageParent(JSON.stringify(o)); return true; }
+  catch (e) { toast("도우미와 연결이 끊겼습니다. 이 창을 닫고 [도구]를 다시 눌러 주세요."); return false; }
+}
+let tt = null;
+function toast(t) { const el = $("toast"); el.textContent = t; el.classList.add("on"); clearTimeout(tt); tt = setTimeout(() => el.classList.remove("on"), 2500); }
+
+function render() {
+  const box = $("list"); box.innerHTML = "";
+  if (!items.length) {
+    const e = document.createElement("div"); e.className = "empty";
+    e.textContent = "아직 등록된 도구가 없습니다.\n같은 요청을 도우미에 두 번 보내면 자동으로 등록됩니다. 아래 칸에 써서 직접 등록할 수도 있습니다.";
+    e.style.whiteSpace = "pre-line"; box.appendChild(e); return;
+  }
+  items.forEach(t => {
+    const el = document.createElement("div"); el.className = "it"; el.title = t.k;
+    const nm = document.createElement("span"); nm.className = "nm"; nm.textContent = "▶ " + t.k; el.appendChild(nm);
+    const c = document.createElement("span"); c.className = "cnt"; c.textContent = t.m && t.n <= 2 ? "직접 등록" : t.n + "회"; el.appendChild(c);
+    el.onclick = () => { if (tell({ type: "run", text: t.k })) toast("보냈습니다. 결과는 도우미 창에 나옵니다."); };
+    const x = document.createElement("i"); x.textContent = "×"; x.title = "목록에서 빼기";
+    x.onclick = ev => { ev.stopPropagation(); if (tell({ type: "hide", text: t.k })) { items = items.filter(i => i.k !== t.k); render(); } };
+    el.appendChild(x); box.appendChild(el);
+  });
+}
+
+function addNew() {
+  const k = $("newTool").value.replace(/\s+/g, " ").trim();
+  if (k.length < 2) { $("newTool").focus(); return; }
+  if (tell({ type: "add", text: k })) {
+    if (!items.some(i => i.k === k)) items.push({ k, n: 2, m: true });
+    render(); $("newTool").value = ""; toast("도구로 등록했습니다.");
+  }
+}
+$("addBtn").onclick = addNew;
+$("newTool").addEventListener("keydown", e => { if (e.key === "Enter" && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); addNew(); } });
+
+Office.onReady(() => {
+  load();
+  if (Office.context.ui && Office.context.ui.addHandlerAsync && Office.EventType.DialogParentMessageReceived) {
+    Office.context.ui.addHandlerAsync(Office.EventType.DialogParentMessageReceived, a => {
+      let m; try { m = JSON.parse(a.message); } catch (e) { return; }
+      if (m.type === "list") { items = m.list || []; render(); }
+      if (m.type === "status") toast(m.text);
+    });
+  }
+});
+window.addEventListener("storage", load);
+window.addEventListener("focus", () => { const s = fromStorage(); if (s) { items = s; render(); } });
+</script>
+</body>
+</html>

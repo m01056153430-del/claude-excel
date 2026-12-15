@@ -261,6 +261,7 @@ function renderQuick() {
   const list = Object.entries(f).filter(([, v]) => v.n >= 2 && !v.hidden)
     .sort((a, b) => (b[1].n - a[1].n) || (b[1].last - a[1].last)).slice(0, 30);
   $("btnTool").textContent = list.length ? `도구 ${list.length}` : "도구";
+  pushToolList(list);
   if (!list.length) {
     const e = document.createElement("div"); e.className = "tEmpty";
     e.textContent = "아직 등록된 도구가 없습니다.\n같은 요청을 두 번 보내면 여기에 자동으로 등록됩니다. 아래 ＋ 단추로 직접 등록할 수도 있습니다.";
@@ -276,12 +277,57 @@ function renderQuick() {
     el.appendChild(x); box.appendChild(el);
   });
 }
-function addToolFromInput() {
-  const k = $("input").value.replace(/\s+/g, " ").trim();
-  if (k.length < 2) { $("input").focus(); $("input").placeholder = "먼저 입력칸에 도구로 만들 요청을 쓰고 ＋를 누르세요"; return; }
+function addTool(text) {
+  const k = String(text || "").replace(/\s+/g, " ").trim();
+  if (k.length < 2) return false;
   const f = loadFreq(); const v = f[k] || { n: 0, last: 0 };
   v.n = Math.max(v.n, 2); v.last = Date.now(); v.hidden = false; v.manual = true; f[k] = v;
-  saveFreq(f); renderQuick(); $("input").value = "";
+  saveFreq(f); renderQuick(); return true;
+}
+function addToolFromInput() {
+  if (addTool($("input").value)) { $("input").value = ""; return; }
+  $("input").focus(); $("input").placeholder = "먼저 입력칸에 도구로 만들 요청을 쓰고 ＋를 누르세요";
+}
+
+/* ---------- 도구 창 (모니터 어디로든 옮길 수 있는 별도 창) ---------- */
+let toolDlg = null;
+function toolItems(list) {
+  return (list || Object.entries(loadFreq()).filter(([, v]) => v.n >= 2 && !v.hidden)
+    .sort((a, b) => (b[1].n - a[1].n) || (b[1].last - a[1].last)).slice(0, 30))
+    .map(([k, v]) => ({ k, n: v.n, m: !!v.manual }));
+}
+function pushToolList(list) {
+  if (!toolDlg || typeof toolDlg.messageChild !== "function") return;
+  try { toolDlg.messageChild(JSON.stringify({ type: "list", list: toolItems(list) })); } catch (e) {}
+}
+function toolStatus(text) {
+  if (toolDlg && typeof toolDlg.messageChild === "function") { try { toolDlg.messageChild(JSON.stringify({ type: "status", text })); } catch (e) {} }
+}
+function onToolMsg(raw) {
+  let m; try { m = JSON.parse(raw); } catch (e) { return; }
+  if (m.type === "run") {
+    if (busy) { toolStatus("도우미가 아직 앞의 일을 하고 있습니다. 끝난 뒤 다시 눌러 주세요."); return; }
+    send(m.text);
+  } else if (m.type === "hide") {
+    const g = loadFreq(); if (g[m.text]) { g[m.text].hidden = true; saveFreq(g); } renderQuick();
+  } else if (m.type === "add") {
+    addTool(m.text);
+  }
+}
+function openToolWindow() {
+  if (toolDlg) { try { toolDlg.close(); } catch (e) {} toolDlg = null; return; }
+  if (!(window.Office && Office.context && Office.context.ui && Office.context.ui.displayDialogAsync)) { openTools(); return; }
+  const items = toolItems().slice(0, 15).map(t => ({ k: t.k.slice(0, 120), n: t.n, m: t.m }));
+  const url = location.href.split("#")[0].split("?")[0].replace(/[^/]*$/, "tools.html") + "#" + encodeURIComponent(JSON.stringify(items));
+  Office.context.ui.displayDialogAsync(url, { width: 24, height: 50, displayInIframe: false }, r => {
+    if (r.status !== Office.AsyncResultStatus.Succeeded) {
+      addMsg("도구 창을 따로 띄우지 못해 도우미 창 안에 엽니다." + (r.error ? ` (${r.error.code})` : ""), "tool");
+      openTools(); return;
+    }
+    toolDlg = r.value;
+    toolDlg.addEventHandler(Office.EventType.DialogMessageReceived, ev => onToolMsg(ev.message));
+    toolDlg.addEventHandler(Office.EventType.DialogEventReceived, () => { toolDlg = null; });
+  });
 }
 function openTools() { renderQuick(); $("toolPop").hidden = false; placeTools(); }
 function closeTools() { $("toolPop").hidden = true; }
@@ -668,7 +714,7 @@ Office.onReady(info => {
     e.preventDefault(); dragDepth = 0; document.body.classList.remove("drag");
     [...((e.dataTransfer && e.dataTransfer.files) || [])].forEach(addFile);
   });
-  $("btnTool").onclick = () => { if ($("toolPop").hidden) openTools(); else closeTools(); };
+  $("btnTool").onclick = () => { if (!$("toolPop").hidden) { closeTools(); return; } openToolWindow(); };
   $("toolClose").onclick = closeTools;
   $("toolAdd").onclick = addToolFromInput;
   document.addEventListener("keydown", e => { if (e.key === "Escape") closeTools(); });
